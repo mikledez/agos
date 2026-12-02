@@ -11,6 +11,7 @@ from fastapi import (
     Query,
     UploadFile,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
 from db import repository as repo
@@ -32,6 +33,13 @@ from .schemas import (
 from .serializers import image_payload
 
 router = APIRouter(tags=["images"])
+
+def _leg_out(leg: dict) -> dict:
+    """Angles for the response, with unmeasured (NaN) angles as null."""
+    return {
+        key: None if isinstance(value, float) and value != value else value
+        for key, value in leg.items()
+    }
 
 def _owned_image(image_id: int, user_id: int) -> repo.Row:
     row = repo.get_image(image_id, user_id)
@@ -81,7 +89,10 @@ async def analyze(
 
     original_filename = Path((file.filename or "upload").replace("\\", "/")).name
     try:
-        row, result, annotated = image_service.analyze_and_store(
+        # Pose estimation is CPU-bound; run it off the event loop so other
+        # requests are served while one image is being analysed.
+        row, result, annotated = await run_in_threadpool(
+            image_service.analyze_and_store,
             user_id,
             contents=contents,
             original_filename=original_filename,
@@ -97,8 +108,8 @@ async def analyze(
         "session_id": row["session_id"],
         "phase": phase,
         "direction": direction,
-        "swing_leg": result["swing_leg"],
-        "stance_leg": result["stance_leg"],
+        "swing_leg": _leg_out(result["swing_leg"]),
+        "stance_leg": _leg_out(result["stance_leg"]),
         "thigh_thigh_angle": result.get("thigh_thigh_angle"),
         "feedback": result["feedback"],
         "annotated_image": f"data:image/jpeg;base64,{annotated}",

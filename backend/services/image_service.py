@@ -52,8 +52,13 @@ def _assert_finite(result: dict[str, Any]) -> None:
         leg = result.get(leg_key) or {}
         for angle in ("hip_angle", "knee_angle", "ankle_angle"):
             value = leg.get(angle)
-            if isinstance(value, float) and not math.isfinite(value):
-                raise ValueError(message)
+            if not isinstance(value, float) or math.isfinite(value):
+                continue
+            # A NaN ankle angle means the foot was not clearly visible; it is
+            # stored as null and shown as unclear. Anything else is an error.
+            if angle == "ankle_angle" and math.isnan(value):
+                continue
+            raise ValueError(message)
     thigh = result.get("thigh_thigh_angle")
     if isinstance(thigh, float) and not math.isfinite(thigh):
         raise ValueError(message)
