@@ -64,6 +64,9 @@ def _angle_between(u, v):
 
 MIN_VISIBILITY = 0.5
 
+# Angles that must be measurable on both legs for an image to be analysed.
+REQUIRED_ANGLES = ("hip_angle", "knee_angle")
+
 
 def _is_visible(p):
     if p is None:
@@ -76,20 +79,28 @@ def _is_visible(p):
 
 
 def _measure_leg(points):
-    if not all(_is_visible(p) for p in points):
-        return {"hip_angle": float("nan"), "knee_angle": float("nan"), "ankle_angle": float("nan")}
+    """Measure hip, knee and ankle angles for one leg.
+
+    Each angle is gated only on the points it uses, so a low-confidence
+    foot leaves the ankle angle unmeasured (NaN) without discarding the
+    hip and knee angles.
+    """
     hip, knee, ankle, heel, foot = points
-    hip_angle = 180 - _thigh_angle(_vector(hip, knee))
-    knee_angle = float(calculate_angle(hip, knee, ankle))
-    shin_vector = _vector(ankle, knee)
-    foot_vector = _vector(heel, foot)
-    n1 = np.linalg.norm(shin_vector)
-    n2 = np.linalg.norm(foot_vector)
-    if n1 < 1e-6 or n2 < 1e-6:
-        ankle_angle = float("nan")
+    nan = float("nan")
+    hip_angle = (
+        180 - _thigh_angle(_vector(hip, knee))
+        if _is_visible(hip) and _is_visible(knee)
+        else nan
+    )
+    knee_angle = (
+        float(calculate_angle(hip, knee, ankle))
+        if all(_is_visible(p) for p in (hip, knee, ankle))
+        else nan
+    )
+    if all(_is_visible(p) for p in (knee, ankle, heel, foot)):
+        ankle_angle = _angle_between(_vector(ankle, knee), _vector(heel, foot))
     else:
-        cosine_ankle = np.dot(shin_vector, foot_vector) / (n1 * n2)
-        ankle_angle = float(np.degrees(np.arccos(np.clip(cosine_ankle, -1.0, 1.0))))
+        ankle_angle = nan
     return {
         "hip_angle": round(hip_angle, 1) if hip_angle == hip_angle else float("nan"),
         "knee_angle": round(knee_angle, 1) if knee_angle == knee_angle else float("nan"),
@@ -370,7 +381,6 @@ def _penalty(angles, optimal):
         lo, hi = optimal[range_key]
         value = angles[angle_key]
         if value != value:
-            total += 1e6
             continue
         if value < lo:
             total += (lo - value) ** 2
@@ -413,7 +423,14 @@ def analyze_angles(landmarks, phase="toe_off", direction="ltr"):
                 "slots": {"swing": swing_slots, "stance": stance_slots},
             }
 
-    if best is None or best["penalty"] >= 1e6:
+    # Hip and knee angles on both legs are required: they decide which leg
+    # is swing and which is stance. A missing ankle angle is reported as
+    # unclear instead of rejecting the whole image.
+    if any(
+        best[role][key] != best[role][key]
+        for role in ("swing", "stance")
+        for key in REQUIRED_ANGLES
+    ):
         raise ValueError("Low confidence pose: keypoints not visible")
     swing = best["swing"]
     stance = best["stance"]

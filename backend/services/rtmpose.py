@@ -23,6 +23,17 @@ NUM_KEYPOINTS = 26
 
 _MODEL = "rtmpose-m_halpe26.onnx"
 
+FLIP_TEST = True
+
+# HalPE26 left/right keypoint pairs, used to swap sides on the flipped view.
+_FLIP_PAIRS = [
+    (1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14),
+    (15, 16), (20, 21), (22, 23), (24, 25),
+]
+FLIP_INDICES = list(range(NUM_KEYPOINTS))
+for _a, _b in _FLIP_PAIRS:
+    FLIP_INDICES[_a], FLIP_INDICES[_b] = _b, _a
+
 
 class RTMPose:
 
@@ -50,11 +61,24 @@ class RTMPose:
             keypoints in image coordinates and per-keypoint confidences.
         """
         cropped, center, scale = get_top_down_affine(INPUT_SIZE, bbox, image)
+        simcc_x, simcc_y = self._run(cropped)
+        if FLIP_TEST:
+            # Flip test: run the mirrored crop too, mirror its x
+            # distributions back, swap left/right keypoints and average.
+            # Averaging the two views reduces left/right mix-ups.
+            flip_x, flip_y = self._run(cropped[:, ::-1])
+            flip_x = flip_x[:, FLIP_INDICES, ::-1]
+            flip_y = flip_y[:, FLIP_INDICES, :]
+            simcc_x = (simcc_x + flip_x) / 2
+            simcc_y = (simcc_y + flip_y) / 2
+        return self._postprocess([simcc_x, simcc_y], center, scale)
+
+    def _run(self, cropped: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         normed = (cropped.astype(np.float32) - MEAN) / STD
-        tensor = normed.transpose(2, 0, 1)[None, :, :, :]
-        outputs = self._session.run(
+        tensor = np.ascontiguousarray(normed.transpose(2, 0, 1)[None])
+        simcc_x, simcc_y = self._session.run(
             None, {self._session.get_inputs()[0].name: tensor})
-        return self._postprocess(outputs, center, scale)
+        return simcc_x, simcc_y
 
     def _postprocess(self, outputs: list[np.ndarray], center: np.ndarray,
                      scale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

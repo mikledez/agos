@@ -201,3 +201,54 @@ def test_draw_feedback_handles_missing_keypoints():
     )
 
     assert annotated.shape == image.shape
+
+
+def test_low_confidence_foot_only_leaves_that_ankle_unclear():
+    landmarks = _landmarks()
+    landmarks[32] = SimpleNamespace(x=760.0, y=640.0, visibility=0.3)  # right toe
+
+    result = analysis.analyze_angles(landmarks, "toe_off", "ltr")
+
+    swing_ankle = result["swing_leg"]["ankle_angle"]
+    assert swing_ankle != swing_ankle  # NaN: not measured
+    assert result["checks"]["swing"]["ankle"]["status"] == "unclear"
+    for role in ("swing_leg", "stance_leg"):
+        for key in ("hip_angle", "knee_angle"):
+            assert result[role][key] == result[role][key]
+    assert result["stance_leg"]["ankle_angle"] == result["stance_leg"]["ankle_angle"]
+
+
+@pytest.mark.parametrize("slot", [24, 26, 28, 23, 25, 27])
+def test_low_confidence_hip_knee_or_ankle_rejects_the_image(slot):
+    landmarks = _landmarks()
+    point = landmarks[slot]
+    landmarks[slot] = SimpleNamespace(x=point.x, y=point.y, visibility=0.3)
+
+    with pytest.raises(ValueError, match="Low confidence pose"):
+        analysis.analyze_angles(landmarks, "toe_off", "ltr")
+
+
+def test_implausible_foot_is_dropped_and_plausible_foot_kept():
+    landmarks = _landmarks()
+    info = _pose_info(landmarks)
+    keypoints = info["keypoints"].copy()
+    keypoints[pose.HALPE_LEFT_BIG_TOE] = (900.0, 300.0)  # toe far off the foot
+
+    scores, dropped = pose.drop_implausible_feet(keypoints, info["scores"])
+
+    assert dropped == ["left"]
+    assert scores[pose.HALPE_LEFT_HEEL] == 0.0
+    assert scores[pose.HALPE_LEFT_BIG_TOE] == 0.0
+    assert scores[pose.HALPE_RIGHT_HEEL] == info["scores"][pose.HALPE_RIGHT_HEEL]
+    assert pose.drop_implausible_feet(info["keypoints"], info["scores"])[1] == []
+
+
+def test_flip_indices_swap_left_and_right_keypoints():
+    from services import rtmpose
+
+    flip = rtmpose.FLIP_INDICES
+    assert sorted(flip) == list(range(rtmpose.NUM_KEYPOINTS))
+    assert all(flip[flip[i]] == i for i in range(rtmpose.NUM_KEYPOINTS))
+    assert flip[pose.HALPE_LEFT_KNEE] == pose.HALPE_RIGHT_KNEE
+    assert flip[pose.HALPE_LEFT_HEEL] == pose.HALPE_RIGHT_HEEL
+    assert flip[0] == 0  # nose stays
