@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
+import numpy as np
 
 from .detector import PersonDetector
 from .rtmpose import RTMPose
@@ -74,6 +75,43 @@ _SKELETON = [
 
 MIN_KEYPOINT_CONFIDENCE = 0.5
 
+# Leg chains (HalPE26 ids): hip, knee, ankle, heel, big toe.
+_LEFT_CHAIN = (HALPE_LEFT_HIP, HALPE_LEFT_KNEE, HALPE_LEFT_ANKLE,
+               HALPE_LEFT_HEEL, HALPE_LEFT_BIG_TOE)
+_RIGHT_CHAIN = (HALPE_RIGHT_HIP, HALPE_RIGHT_KNEE, HALPE_RIGHT_ANKLE,
+                HALPE_RIGHT_HEEL, HALPE_RIGHT_BIG_TOE)
+# Largest plausible foot segments as a fraction of the same leg's shank
+# (knee to ankle). On correctly detected sprint frames ankle-to-heel is
+# about 0.1-0.3 and heel-to-toe about 0.1-0.6 of the shank; a heel or toe
+# the model has misplaced (blur, the other leg, the background) is usually
+# far longer.
+MAX_ANKLE_HEEL_RATIO = 0.5
+MAX_HEEL_TOE_RATIO = 0.9
+
+
+def drop_implausible_feet(keypoints: np.ndarray, scores: np.ndarray):
+    """Zero the heel and toe confidence of a foot with impossible proportions.
+
+    The ankle angle of that leg is then reported as unclear instead of
+    being measured from misplaced points; hip and knee are unaffected.
+    Returns ``(scores, dropped)`` where ``dropped`` lists the sides
+    ("left"/"right") whose foot was discarded.
+    """
+    scores = scores.copy()
+    dropped = []
+    for side, (_, knee, ankle, heel, toe) in (
+        ("left", _LEFT_CHAIN), ("right", _RIGHT_CHAIN)
+    ):
+        shank = np.linalg.norm(keypoints[ankle] - keypoints[knee])
+        if shank < 1e-6:
+            continue
+        ankle_heel = np.linalg.norm(keypoints[heel] - keypoints[ankle]) / shank
+        heel_toe = np.linalg.norm(keypoints[toe] - keypoints[heel]) / shank
+        if ankle_heel > MAX_ANKLE_HEEL_RATIO or heel_toe > MAX_HEEL_TOE_RATIO:
+            scores[[heel, toe]] = 0.0
+            dropped.append(side)
+    return scores, dropped
+
 
 @lru_cache(maxsize=1)
 def _detector() -> PersonDetector:
@@ -102,8 +140,10 @@ def get_pose_landmarks(image):
 
     bbox = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
     keypoints, scores = rtmpose.estimate(image, bbox)
+    scores, dropped_feet = drop_implausible_feet(keypoints, scores)
 
-    info = {"keypoints": keypoints, "scores": scores}
+    info = {"keypoints": keypoints, "scores": scores,
+            "dropped_feet": dropped_feet}
 
     landmarks = [None] * 33
     for slot, halpe in _SLOT_TO_HALPE.items():

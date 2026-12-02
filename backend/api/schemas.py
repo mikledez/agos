@@ -43,7 +43,7 @@ class SessionOut(BaseModel):
 class LegOut(BaseModel):
     hip_angle: float
     knee_angle: float
-    ankle_angle: float
+    ankle_angle: float | None = None
     feedback: str
 
 class AnalyzeResponse(BaseModel):
